@@ -1,0 +1,68 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>视频录制工具</title>
+<link rel="stylesheet" href="../styles.css"><style>body{padding:16px}#host{width:1100px}canvas{width:640px;border:1px solid #ccc}</style></head>
+<body><h1>战术动画视频录制（开发工具）</h1><p id="log">就绪</p><button id="go" class="btn">录制全部视频</button> <button id="ic" class="btn ghost">生成 PNG 图标</button>
+<div id="host"></div><canvas id="cv" width="1280" height="720"></canvas>
+<script src="../js/data-plays.js"></script><script src="../js/data-lessons.js"></script><script src="../js/data-library.js"></script><script src="../js/board.js"></script>
+<script>
+const log = m => document.getElementById('log').textContent = m;
+const b = Board.create(document.getElementById('host'), { vertical: false });
+const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+const CSS = `.floor{fill:#e9c99a}.ln{fill:none;stroke:#7a4f1d;stroke-width:.32}.outline{stroke-width:.5}.paint{fill:rgba(200,16,46,.14);stroke:#7a4f1d;stroke-width:.32}.board{stroke:#7a4f1d;stroke-width:.5}.rim{fill:none;stroke:#f77f00;stroke-width:.35}.courtlabel{font-size:2px;fill:#555}.hit{fill:transparent}.body{stroke:#fff;stroke-width:.35}.off .body{fill:#d62828}.def .body{fill:#1d4ed8}.ring{fill:none;stroke:transparent;stroke-width:.5}.holder .ring{stroke:#f77f00}.num{fill:#fff;font-size:2.5px;font-weight:800;text-anchor:middle;font-family:Arial}.ball{fill:#f77f00;stroke:#7c2d12;stroke-width:.2}.run{stroke-width:.35;stroke-dasharray:1 .7;opacity:.75}.run.off{stroke:#d62828}.run.def{stroke:#1d4ed8}.arh{fill:#555}.pass{stroke:#f77f00;stroke-width:.4;stroke-dasharray:.6 .6}`;
+function svgImage() {
+  const svg = b.svg.cloneNode(true); svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg'); svg.setAttribute('width', 1280); svg.setAttribute('height', 728);
+  const st = document.createElementNS('http://www.w3.org/2000/svg', 'style'); st.textContent = CSS; svg.insertBefore(st, svg.firstChild);
+  const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(svg)], { type: 'image/svg+xml' }));
+  return new Promise(r => { const im = new Image(); im.onload = () => { r(im); URL.revokeObjectURL(url); }; im.src = url; });
+}
+function wrap(text, x, y, maxW, lh) { let line = ''; for (const ch of text) { if (ctx.measureText(line + ch).width > maxW) { ctx.fillText(line, x, y); y += lh; line = ch; } else line += ch; } ctx.fillText(line, x, y); }
+const vtt = s => { const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = (s % 60).toFixed(3).padStart(6, '0'); return `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}:${x}`; };
+async function draw(seg, vt, total, title) {
+  ctx.fillStyle = '#14213d'; ctx.fillRect(0, 0, 1280, 720);
+  if (seg.kind === 'title') {
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 52px "Microsoft YaHei",sans-serif'; ctx.textAlign = 'center'; ctx.fillText(seg.text, 640, 330);
+    ctx.font = '28px "Microsoft YaHei",sans-serif'; ctx.fillStyle = '#f77f00'; ctx.fillText('NBA顶级1教练app · 原创战术动画', 640, 400); ctx.textAlign = 'left'; return;
+  }
+  if (b.frames !== seg.play.frames) b.load(seg.play, { half: false });
+  b.seekTime(seg.kind === 'hold' ? seg.f.t : seg.t0 + (seg.t1 - seg.t0) * ((vt - seg.vt) / seg.dur));
+  const im = await svgImage(); ctx.drawImage(im, 0, 0, 1280, 728);
+  const f = seg.kind === 'hold' ? seg.f : seg.play.frames[seg.i];
+  ctx.fillStyle = 'rgba(0,0,0,.72)'; ctx.fillRect(0, 560, 1280, 160);
+  ctx.fillStyle = '#f7b267'; ctx.font = 'bold 26px "Microsoft YaHei",sans-serif'; ctx.fillText(`${seg.i + 1}. ${f.label}`, 40, 600);
+  ctx.fillStyle = '#fff'; ctx.font = '30px "Microsoft YaHei",sans-serif'; wrap('教练：' + f.say, 40, 645, 1200, 38);
+  ctx.fillStyle = '#9ec5ff'; ctx.font = '22px "Microsoft YaHei",sans-serif'; wrap('线索：' + (f.cue || ''), 40, 700, 1200, 28);
+  ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.font = '20px "Microsoft YaHei",sans-serif'; ctx.fillText(title, 24, 30);
+}
+async function record(v) {
+  const tl = Board.videoTimeline(v.segs);
+  // 字幕
+  let cues = 'WEBVTT\n\n', n = 1;
+  tl.segs.forEach((s, k) => {
+    if (s.kind === 'title') cues += `${n++}\n${vtt(s.vt)} --> ${vtt(s.vt + s.dur)}\n${s.text}\n\n`;
+    if (s.kind === 'hold') { const nx = tl.segs.slice(k + 1).find(x => x.kind !== 'move'); const end = nx ? nx.vt : tl.total;
+      cues += `${n++}\n${vtt(s.vt)} --> ${vtt(end)}\n${s.f.label}：${s.f.say}\n\n`; }
+  });
+  const type = MediaRecorder.isTypeSupported('video/webm;codecs=vp9') ? 'video/webm;codecs=vp9' : 'video/webm';
+  const stream = cv.captureStream(30), rec = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: 2500000 }); const chunks = [];
+  rec.ondataavailable = e => e.data.size && chunks.push(e.data);
+  const done = new Promise(r => rec.onstop = r);
+  rec.start(500); const t0 = performance.now();
+  while (true) {
+    const vt = (performance.now() - t0) / 1000; if (vt >= tl.total + 0.3) break;
+    const seg = tl.segs.filter(s => s.vt <= vt).pop() || tl.segs[0];
+    await draw(seg, vt, tl.total, v.title); log(`录制 ${v.id}：${vt.toFixed(1)} / ${tl.total.toFixed(1)} 秒`);
+    await new Promise(r => requestAnimationFrame(r));
+  }
+  rec.stop(); await done;
+  const blob = new Blob(chunks, { type: 'video/webm' });
+  await fetch('/__save/' + v.src.split('/').pop(), { method: 'POST', body: blob });
+  await fetch('/__save/' + v.vtt.split('/').pop(), { method: 'POST', body: cues });
+  return { id: v.id, size: blob.size, total: tl.total };
+}
+document.getElementById('go').onclick = async () => { const out = []; for (const v of VIDEOS) out.push(await record(v)); log('完成：' + JSON.stringify(out)); window.DONE = out; };
+document.getElementById('ic').onclick = async () => {
+  const im = new Image(); im.src = '../icons/icon.svg'; await im.decode();
+  for (const s of [192, 512]) { const c = document.createElement('canvas'); c.width = c.height = s; const x = c.getContext('2d'); x.fillStyle = '#14213d'; x.fillRect(0, 0, s, s); x.drawImage(im, s * .1, s * .1, s * .8, s * .8);
+    const bl = await new Promise(r => c.toBlob(r, 'image/png')); await fetch('/__save/icon-' + s + '.png', { method: 'POST', body: bl }); }
+  log('图标已生成'); window.ICONS = true;
+};
+</script></body></html>
